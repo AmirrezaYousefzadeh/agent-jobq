@@ -114,8 +114,13 @@ def gpu_free_mb() -> float:
 
 def alive(pid) -> bool:
     try:
-        os.kill(int(pid), 0)
+        try:
+            os.kill(int(pid), 0)
+        except PermissionError:     # another user's process, e.g. the daemon seen from another user's `jobq status`
+            pass
         return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"   # a zombie counts as finished
+    except PermissionError:         # /proc hides other users' processes (hidepid): it exists
+        return True
     except (OSError, ValueError, TypeError):
         return False
 
