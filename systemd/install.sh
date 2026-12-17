@@ -66,7 +66,7 @@ if [ -n "$OLD" ]; then
   OLD="$(cd "$OLD" && pwd -P)"
   install -o root -g root -m 755 "$SRC/jobq.py" "$DIR/.jobq.py.new"
   $PY "$DIR/.jobq.py.new" takeover --from "$OLD" --cgroup "$CG" --check \
-    || { echo "stopped: not every running job can be taken over (nothing was changed)"; rm -f "$DIR/.jobq.py.new"; exit 1; }
+    || { echo "stopped: not every running job can be taken over (the old queue is untouched)"; rm -f "$DIR/.jobq.py.new"; exit 1; }
   rm -f "$DIR/.jobq.py.new"
 fi
 
