@@ -83,6 +83,9 @@ chown root:"$GROUP" "$DIR/pending"; chmod 1770 "$DIR/pending"
 for d in running done logs; do
   install -d -o root -g root -m 755 "$DIR/$d"; chown root:root "$DIR/$d"; chmod 755 "$DIR/$d"
 done
+# no ACLs in the queue folder: a default ACL inherited from its parent (e.g. group users on /media) would let others
+# read job records and logs
+if command -v setfacl >/dev/null; then setfacl -R -b "$DIR"; else echo "warning: setfacl missing, ACLs not checked"; fi
 ln -sfn "$DIR/jobq.py" /usr/local/bin/jobq
 
 if [ ! -f /etc/systemd/system/jobq.slice ] || [ -n "$QRAM" ]; then

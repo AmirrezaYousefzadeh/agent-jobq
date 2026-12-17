@@ -71,6 +71,8 @@ def main():
         sys.exit(f"{UNIT} is already running")
     T = Path(tempfile.mkdtemp(prefix="jobq-roottest-", dir="/var/tmp"))
     os.chmod(T, 0o755)
+    # like /media on some machines: a default ACL that would give group users access to everything created inside
+    run("setfacl", "-m", "d:g:users:rwx", str(T))
     made_users = []
     try:
         for u in (U1, U2):
@@ -116,6 +118,7 @@ def main():
             except OSError:
                 return ""
 
+        started = time.strftime("%Y-%m-%d %H:%M:%S")
         r = run("systemd-run", "--unit", UNIT, "--slice", "jobq.slice", "-p", "Delegate=yes", "-p",
                 "DelegateSubgroup=daemon", "-p", "KillMode=process", "-p", "UMask=0022", *PY, J, "daemon", "--tick", "0.5")
         check("test daemon starts as a transient delegated unit", r.returncode == 0, r.stderr.strip())
@@ -232,7 +235,8 @@ def main():
             s = json.loads(r.stdout)
             names = {d["name"] for d in s["done"]}
             entries = s["running"] + s["pending"] + s["done"]
-            check("status lists other accounts' jobs", "who" in names and "sleeper" in names, names)
+            check("status lists other accounts' jobs", "sleeper" in names and any(d.get("user") == U1 for d in s["done"]),
+                  names)
             check("status shows no commands, folders or environment",
                   not any(k in e for e in entries for k in ("cmd", "cwd", "env")) and "sleep 300" not in r.stdout)
         except ValueError:
@@ -257,7 +261,9 @@ def main():
         pid = json.loads((T / "state.json").read_text()).get("pid")
         argv = open(f"/proc/{pid}/cmdline").read().split("\0") if pid else []
         check("... keeping python's -I -B", "-I" in argv and "-B" in argv, argv)
-        check("no traceback in the daemon log", "Traceback" not in daemon_log())
+        journal = run("journalctl", "-u", UNIT, "--no-pager", "-o", "cat", "--since", started).stdout
+        check("no traceback from the test daemon", "Traceback" not in journal and "Traceback" not in daemon_log(),
+              journal[-2000:])
     finally:
         run("systemctl", "stop", UNIT)
         try:
@@ -272,7 +278,11 @@ def main():
         except OSError:
             pass
         for u in made_users:
-            run("userdel", u)
+            if run("userdel", u).returncode:
+                time.sleep(3)
+                r = run("userdel", u)
+                if r.returncode:
+                    say(f"NOTE: could not remove the test account {u}: {r.stderr.strip()} (remove it with: userdel {u})")
         shutil.rmtree(T, ignore_errors=True)
         say(f"RESULT {'ALL PASSED' if FAILS == 0 else f'{FAILS} FAILED'}")
         f = Path(f"/var/tmp/jobq-roottest-{time.strftime('%Y%m%d-%H%M%S')}.log")

@@ -252,6 +252,14 @@ def load(f: Path):
         return None
 
 
+def drop_acl(fd: int):
+    """Remove the ACL a new file got from its folder's default ACL, so its mode alone decides who may read it."""
+    try:
+        os.removexattr(fd, "system.posix_acl_access")
+    except OSError:
+        pass
+
+
 def write_file(f: Path, data: str, mode: int = 0o644, gid: int | None = None):
     """Write atomically (temporary file + rename) with exactly this mode: a default ACL of the folder can't widen it."""
     tmp = f.with_name(f".{f.name}.{os.getpid()}.{time.time_ns()}.tmp")
@@ -260,6 +268,7 @@ def write_file(f: Path, data: str, mode: int = 0o644, gid: int | None = None):
         b = data.encode()
         while b:
             b = b[os.write(fd, b):]
+        drop_acl(fd)
         if gid is not None:
             os.fchown(fd, -1, gid)
         os.fchmod(fd, mode)
@@ -469,6 +478,12 @@ def cg_setup(log):
                 delegated = delegated or os.getxattr(base, attr) == b"1"
             except OSError:
                 pass
+        if not delegated and re.fullmatch(r"jobq[\w@.-]*\.service", base.name):    # ask systemd itself
+            try:
+                delegated = subprocess.run(["systemctl", "show", "-p", "Delegate", "--value", base.name],
+                                           capture_output=True, text=True, timeout=20).stdout.strip() == "yes"
+            except (OSError, subprocess.SubprocessError):
+                pass
         if not (re.fullmatch(r"jobq[\w@.-]*\.service", base.name) and delegated
                 and os.access(base / "cgroup.subtree_control", os.W_OK)):
             log.write(f"{now()} no per-job cgroups: {base} is not a delegated jobq service unit\n")
@@ -585,6 +600,7 @@ def create_owned(f: Path, uid: int, gid: int) -> int:
     """A new file in a root-owned folder, given to the job's account (mode 0600). Returns its open descriptor."""
     fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
+        drop_acl(fd)
         if os.geteuid() == 0:
             os.fchown(fd, uid, gid)
         os.fchmod(fd, 0o600)
