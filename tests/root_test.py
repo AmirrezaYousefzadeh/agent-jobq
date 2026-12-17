@@ -219,7 +219,7 @@ def main():
         rec = wait_for(lambda: record("sleeper", "running"))
         check("long job starts", rec)
         stem = Path(rec["_path"]).stem if rec else "x"
-        run("touch", str(T / "pending" / f"{stem}.cancel"), user=U2)
+        put(U2, f"{stem}.cancel", {})        # mode 0600, so the owner check (not the mode check) decides
         time.sleep(3)
         check("cancel request from another account is ignored", record("sleeper", "running") is not None
               and not (T / "pending" / f"{stem}.cancel").exists() and "does not own" in daemon_log())
@@ -229,7 +229,8 @@ def main():
         rec = wait_for(lambda: record("sleeper"), 20)
         check("owner's jobq cancel stops it", rec and rec.get("killed") == "cancelled", (r.stdout, r.stderr, rec))
 
-        # 5. status of another account: the list without commands or folders
+        # 5. status of another account: the list without commands or folders (the snapshot is up to one pass old)
+        wait_for(lambda: '"sleeper"' in run(*PY, J, "status", "--json", user=U2).stdout, 20)
         r = run(*PY, J, "status", "--json", user=U2)
         try:
             s = json.loads(r.stdout)
