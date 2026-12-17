@@ -9,7 +9,8 @@ hours of work are lost.
 
 `jobq` is a single Python file plus a systemd unit. Every agent submits heavy work with `jobq add`, and one daemon
 decides when each job may start, watches memory while it runs, and pauses jobs before the machine runs out of RAM.
-There is no server, database or scheduler to set up: the queue is a directory of JSON files that every agent can read.
+There is no server, database or scheduler to set up: the queue is a directory of JSON files. The daemon runs as root
+and starts each job under the account that submitted it, so a job can do exactly what its submitter can, and no more.
 
 ## What it does
 
@@ -39,10 +40,13 @@ There is no server, database or scheduler to set up: the queue is a directory of
 - **Live view.** The daemon rewrites `QUEUE.md` every 30 s: a whole-machine usage row, running jobs (CPU/GPU, declared
   vs real RAM, swap), the waiting list in start order with the reason each job waits, recent results, and a
   per-project "declared vs peak RAM" table that shows which agents over- or under-declare.
+- **Per-user jobs.** A job runs under the account that owns its job file, never one named inside the file. Its
+  record and log are readable by its owner only; everyone sees the list (name, project, account, size, state,
+  result). Each account cancels only its own jobs; the admin uses `sudo`.
 - **Agent-friendly CLI.** `jobq status --json`, and `jobq wait NAME` blocks until a job ends and returns its
   exit status (run it in the background and the agent is notified when the job finishes).
-- **Survives restarts.** Jobs keep running when the daemon restarts or is upgraded (`touch RELOAD`); the new daemon
-  adopts them, and each job's exit code is captured in a file.
+- **Survives restarts.** Jobs keep running when the daemon restarts or is upgraded; the new daemon adopts them, and
+  each job's exit code is captured in a file.
 
 ## Requirements
 
@@ -53,18 +57,22 @@ file or partition if you want swap overflow and freezing (on an SSD: freezing wr
 ## Install
 
 ```bash
-git clone https://github.com/AmirrezaYousefzadeh/agent-jobq.git /srv/jobq      # any directory; state is stored next to the code
-sudo bash /srv/jobq/systemd/install.sh [--exclusive-swap] [--queue-ram-gb N]
+git clone https://github.com/AmirrezaYousefzadeh/agent-jobq.git ~/agent-jobq     # the source checkout
+sudo python3 -I -B ~/agent-jobq/tests/root_test.py     # optional: checks per-user jobs, leaves nothing behind
+sudo bash ~/agent-jobq/systemd/install.sh [--dir /opt/jobq] [--projects-root DIR] [--group users] [--exclusive-swap] [--queue-ram-gb N]
 jobq status
 ```
 
-`install.sh` creates `jobq.slice` (CPU/IO weight 1, all queue jobs together limited to total RAM − 5 GB unless
-`--queue-ram-gb` is given) and `jobq.service` (runs as the user who called `sudo`, with a delegated cgroup), links
-`/usr/local/bin/jobq`, and starts the daemon at boot. Jobs run as that user. `--exclusive-swap` sets
-`MemorySwapMax=0` on `system.slice` and `user.slice`.
+`install.sh` copies the program into a root-owned queue folder (`--dir`, default `/opt/jobq`; it refuses a folder,
+or a checkout, that other accounts could change), creates `jobq.slice` (CPU/IO weight 1, all queue jobs together
+limited to total RAM − 5 GB unless `--queue-ram-gb` is given) and `jobq.service` (runs as root, with a delegated
+cgroup), links `/usr/local/bin/jobq`, and starts the daemon at boot. Members of `--group` (default `users`) may
+submit jobs. `--exclusive-swap` sets `MemorySwapMax=0` on `system.slice` and `user.slice`. Run it again after a code
+change: it copies the program and the daemon reloads it without stopping jobs. Coming from a version whose daemon ran
+as a user, add `--takeover <old queue dir>`: the running jobs carry on under the new daemon.
 
-Project tags: a job's project is the first folder of its working directory below `$JOBQ_PROJECTS_ROOT` (default: the
-folder that contains the queue directory). With `/work/.jobq` and projects in `/work/<project>`, a job submitted from
+Project tags: a job's project is the first folder of its working directory below the projects root (`--projects-root`,
+default: the folder that holds the checkout). With projects in `/work/<project>`, a job submitted from
 `/work/paperA/sim` is tagged `paperA`.
 
 ## Use
@@ -78,8 +86,9 @@ jobq log train_s1
 jobq cancel route
 ```
 
-The job gets the submitting shell's environment (minus variables that look like secrets), its working directory, and
-`OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `JOBQ_THREADS` set to `--threads`.
+The job runs under your account and gets the submitting shell's environment (minus variables that look like secrets),
+its working directory, and `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and `JOBQ_THREADS` set to
+`--threads`.
 Full option list: `jobq add -h` and [AGENTS.md](AGENTS.md).
 
 ## Hooking up your agents
@@ -91,7 +100,7 @@ projects' root:
 # Shared machine: job queue
 This PC is shared by several people and agents. Any heavy job (longer than a few minutes, more than ~2 GB RAM,
 more than 2 threads, or the GPU) must be submitted with `jobq add` and checked with `jobq status`, never started
-directly. Read /srv/jobq/AGENTS.md before your first submission.
+directly. Read /opt/jobq/AGENTS.md before your first submission.
 ```
 
 ## Tuning
@@ -110,16 +119,35 @@ Constants at the top of `jobq.py`:
 | `GROWER_GB` | 20 | frozen first: a fast grower holding more than this, else a job this far over its declaration |
 | `STALL_RAM_GB` | 1 | a job is only killed as stalled if it holds this much RAM |
 
-`touch <queue dir>/RELOAD` loads new code without stopping jobs. `touch <queue dir>/PAUSE` stops new starts.
+Change them in the checkout and run `install.sh` again. `sudo touch <queue dir>/PAUSE` stops new starts.
+
+## Security
+
+The daemon runs as root, so its rules are strict:
+
+- **Who submitted a job** is the owner of the job's file in `pending/` (a sticky folder only the submit group can
+  write). The daemon opens it without following links, and accepts only a regular file with one link that nobody
+  else can write, owned by an account with uid 1000–59999 (never root or a system account).
+- **What it reads from the file** is a fixed set of fields, each type- and range-checked. Anything else is ignored,
+  and a file that fails a check is removed with a "rejected" record its owner can see.
+- **What root does for a job**: it creates the job's log and exit-code files in its own folder and gives them to the
+  job's account. In the child process, after fork, it moves the process into the job's cgroup and drops to the
+  account's groups, gid and uid. Only then are the job's folder, command and environment used. Root never runs
+  anything with a job's environment, and never opens a path taken from a job file.
+- **Job records** (`running/`, `done/`) belong to root and are readable by the job's owner only, through the owner's
+  private group. `QUEUE.md` and `state.json` list every job without its command, folder, environment or log.
+- **Control**: a running job is cancelled through a request file that only the job's owner (or root) can make work;
+  `PAUSE` and `RELOAD` need root.
 
 ## Limitations
 
-- One machine, one queue owner: jobs run as the user who installed the service, not as the submitting user.
+- One machine. The daemon runs as root: review changes to `jobq.py` before you install them.
 - Declarations are trusted for threads and GPU memory; only RAM is measured and policed.
 - A frozen job keeps its GPU memory, open files and network connections; jobs that talk to license servers or
   remote peers may time out while frozen.
-- Without a delegated cgroup (e.g. `jobq daemon` run by hand) there are no per-job cgroups: no freezing, no swap
-  overflow, and RAM is limited with `ulimit -v` instead.
+- As root, the daemon starts jobs only inside its delegated systemd unit (per-job cgroups are required). Run by hand
+  as a normal user (for tests), it runs only that user's own jobs, without cgroups: no RAM caps, freezing or swap
+  overflow.
 
 ## License
 

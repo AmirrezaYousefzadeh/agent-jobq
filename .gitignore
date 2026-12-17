@@ -10,3 +10,5 @@ QUEUE.md.tmp
 PAUSE
 RELOAD
 __pycache__/
+jobq.conf
+.*.tmp

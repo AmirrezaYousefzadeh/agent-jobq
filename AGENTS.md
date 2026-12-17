@@ -8,6 +8,10 @@ The command is `jobq`. Its queue directory (called `$JOBQ_DIR` below) is the fol
 A daemon (systemd unit `jobq.service`) starts jobs when there
 is room for them. You don't need to start or babysit it.
 
+**Your job runs under your own account**, the account that ran `jobq add`, so it can read and write exactly what you
+can. Its record and its log are readable by you only. Everyone sees the list (`QUEUE.md`, `jobq status`): name,
+project, account, size, state and result, but no commands, folders, environment or logs.
+
 ## Submit
 
 ```bash
@@ -43,10 +47,10 @@ jobq add --name <short_name> --threads <T> --mem <peak GB> --time <30m|6h|2d> [-
   Use it only when the user asked for it.
 - `--stall-min N` (default 60): the job is killed if it holds more than 1 GB of RAM and uses no CPU for N minutes.
   Use `0` for jobs that legitimately sleep while holding memory.
-- `--cwd DIR` (default: current dir). The project tag is the first folder of the working directory below the
-  projects root, normally the folder that contains `$JOBQ_DIR` (override with `--project`).
+- `--cwd DIR` (default: current dir). The job starts in this folder, entered under your account. The project tag is
+  the first folder of the working directory below the projects root set at install (override with `--project`).
 - Your current environment variables (PATH, conda/venv, nix, ...) are captured at submit time and used for the job,
-  except names containing KEY/TOKEN/SECRET/PASSW/CREDENTIAL.
+  except names containing KEY/TOKEN/SECRET/PASSW/CREDENTIAL. The job file in `pending/` is readable by you only.
 - Shell syntax works if you pass one string: `jobq add --name x --mem 4 -- 'cd sub && make -j4 > out.txt'`.
 
 Jobs run at `nice 19`, idle I/O priority and the lowest CPU weight, so other users never notice them. On machines
@@ -62,12 +66,14 @@ jobq status --json     # same, machine-readable (fields: running, pending[].wait
 jobq log <name>        # tail of the job's log (stdout+stderr), -n 200 for more
 jobq wait <name>       # blocks until the job ends; exit 0 if rc 0, else 1. In Claude Code run it with
                        # run_in_background so you are notified when it finishes instead of polling.
-jobq cancel <name>     # removes a pending job or kills a running one (whole process tree)
+jobq cancel <name>     # removes your pending job, or stops your running one (whole process tree) within 5 s
 ```
 
-`<name>` matches across projects. Add `--project <folder>` if another project uses the same name.
+`<name>` matches across your projects. Add `--project <folder>` if another of your projects uses the same name.
+You can only cancel your own jobs; for someone else's, ask the admin (`sudo jobq cancel <name>`).
 A live overview is in `$JOBQ_DIR/QUEUE.md`. The daemon rewrites it every 30 s, so read it, don't edit it.
-Finished jobs keep their record in `done/` (rc, start/end, peak RAM, peak swap, kill reason) and their log in `logs/`.
+Finished jobs keep their record in `done/` (rc, start/end, peak RAM, peak swap, kill reason) and their log in `logs/`
+(your own jobs' only). A job file the daemon could not accept ends in `done/` with `rc` "rejected: <reason>".
 
 ## Watchdog (automatic)
 
@@ -90,12 +96,14 @@ Finished jobs keep their record in `done/` (rc, start/end, peak RAM, peak swap, 
 1. Estimate `--mem`, `--threads` and `--time` honestly. Measure on a small run first if unsure (`done/*.json` records
    `peak_ram_gb`).
 2. Don't touch other projects' jobs, and don't `cancel` anything you didn't submit unless the user says so.
-3. `touch $JOBQ_DIR/PAUSE` stops new starts (running jobs continue). Only do this if the user asks.
+3. Never submit jobs as root (`sudo jobq add` is refused). Pausing the queue (`sudo touch $JOBQ_DIR/PAUSE`, running
+   jobs continue) is for the admin only.
 4. If `jobq status` says `daemon DOWN`, tell the user. Don't start jobs outside the queue.
 5. Short, light commands (compiling a small file, a quick test under 2 GB / 2 threads / a few minutes) don't need the
    queue.
 
 ## Admin
 
-See README.md: install, daemon log (`$JOBQ_DIR/daemon.log`, `systemctl status jobq`), `touch $JOBQ_DIR/RELOAD` to load
-new code without stopping jobs, tuning constants at the top of `jobq.py`.
+See README.md: install, security rules, daemon log (`$JOBQ_DIR/daemon.log`, `systemctl status jobq`), tuning constants
+at the top of `jobq.py`. A code update is installed with `sudo bash <checkout>/systemd/install.sh` (the daemon reloads
+the new code without stopping jobs).
